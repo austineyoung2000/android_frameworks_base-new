@@ -55,6 +55,10 @@ import com.android.systemui.shared.system.InputChannelCompat
 import com.android.systemui.shared.system.InputMonitorCompat
 import com.android.systemui.statusbar.notification.stack.rising.RisingStacksIconPack
 import com.android.systemui.statusbar.policy.FlashlightController
+import com.android.systemui.statusbar.policy.BluetoothController
+import com.android.systemui.statusbar.policy.RotationLockController
+import com.android.systemui.statusbar.policy.ZenModeController
+import com.android.systemui.qs.tiles.dialog.WifiStateWorker
 import com.android.systemui.statusbar.policy.KeyguardStateController
 import javax.inject.Inject
 import java.util.concurrent.Executors
@@ -76,6 +80,10 @@ constructor(
     private val context: Context,
     private val keyguardStateController: KeyguardStateController,
     private val flashlightController: FlashlightController,
+    private val bluetoothController: BluetoothController,
+    private val rotationLockController: RotationLockController,
+    private val zenModeController: ZenModeController,
+    private val wifiStateWorker: WifiStateWorker,
     private val activityStarter: ActivityStarter,
 ) : CoreStartable {
 
@@ -111,6 +119,8 @@ constructor(
     private var edgeWidth = 16f
     private var movementTolerance = 100
     private var showClock = true
+    private var clockPill = false
+    private var ringSpacing = 0
     private var size = 100
 
     private var downX = 0f
@@ -160,6 +170,8 @@ constructor(
         edgeWidth = int(KEY_EDGE_WIDTH, 16).coerceIn(8, 32).toFloat()
         movementTolerance = int(KEY_TOLERANCE, 100).coerceIn(50, 200)
         showClock = int(KEY_CLOCK, 1) == 1
+        clockPill = int(KEY_CLOCK_PILL, 0) == 1
+        ringSpacing = int(KEY_RING_SPACING, 0).coerceIn(0, 12)
         size = int(KEY_SIZE, 100).coerceIn(60, 150)
         items = Settings.System.getStringForUser(resolver, KEY_ITEMS, UserHandle.USER_CURRENT)
             ?: DEFAULT_ITEMS
@@ -319,7 +331,8 @@ constructor(
     private fun showPie(slices: List<String>, appIcons: Map<String, Drawable>, bottomUp: Boolean?) {
         if (!tracking || !enabled || keyguardStateController.isShowing || view != null) return
         val pie = PieView(windowContext, slices, appIcons, bottomUp, downX, downY, style, surfaceStyle,
-            firstColor, secondColor, glowIntensity, neonTransparency, showClock, size / 100f)
+            firstColor, secondColor, glowIntensity, neonTransparency, showClock, clockPill,
+            ringSpacing, size / 100f)
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -390,6 +403,17 @@ constructor(
             NOTIFICATIONS -> context.getSystemService(StatusBarManager::class.java)
                 ?.expandNotificationsPanel()
             FLASHLIGHT -> flashlightController.setFlashlight(!flashlightController.isEnabled)
+            WIFI -> runCatching { wifiStateWorker.setWifiEnabled(!wifiStateWorker.isWifiEnabled) }
+                .onFailure { Log.w(TAG, "Unable to toggle Wi-Fi", it) }
+            BLUETOOTH -> runCatching { bluetoothController.setBluetoothEnabled(!bluetoothController.isBluetoothEnabled) }
+                .onFailure { Log.w(TAG, "Unable to toggle Bluetooth", it) }
+            ROTATION -> runCatching { rotationLockController.setRotationLocked(!rotationLockController.isRotationLocked, TAG) }
+                .onFailure { Log.w(TAG, "Unable to toggle rotation lock", it) }
+            DND -> runCatching {
+                val next = if (zenModeController.zen == Settings.Global.ZEN_MODE_OFF)
+                    Settings.Global.ZEN_MODE_IMPORTANT_INTERRUPTIONS else Settings.Global.ZEN_MODE_OFF
+                zenModeController.setZen(next, null, TAG)
+            }.onFailure { Log.w(TAG, "Unable to toggle Do Not Disturb", it) }
             SCREENSHOT -> key(KeyEvent.KEYCODE_SYSRQ)
             POWER -> try {
                 WindowManagerGlobal.getWindowManagerService()?.showGlobalActions()
@@ -437,6 +461,8 @@ constructor(
         private val glowIntensity: Int,
         private val neonTransparency: Int,
         private val showClock: Boolean,
+        private val clockPill: Boolean,
+        spacing: Int,
         scale: Float,
     ) : View(context) {
         private val density = resources.displayMetrics.density
@@ -449,10 +475,11 @@ constructor(
         }
         private val r0 = 36 * density * scale
         private val r1 = 84 * density * scale
-        private val r2 = 88 * density * scale
-        private val r3 = 140 * density * scale
-        private val r4 = 144 * density * scale
-        private val r5 = 196 * density * scale
+        private val extraGap = spacing.coerceIn(0, 12) * density * scale
+        private val r2 = 88 * density * scale + extraGap
+        private val r3 = 140 * density * scale + extraGap
+        private val r4 = 144 * density * scale + 2 * extraGap
+        private val r5 = 196 * density * scale + 2 * extraGap
         private val onRight = cx > resources.displayMetrics.widthPixels / 2f
         // The half facing into the screen.
         private val start = if (onRight) 90f else -90f
@@ -534,18 +561,68 @@ constructor(
             if (appSlices.isNotEmpty()) drawRing(canvas, appSlices, r4, r5, glass, classic)
             if (showClock) {
                 val radius = if (appSlices.isEmpty()) r3 else r5
-                val labelX = cx + (if (onRight) -1 else 1) * (radius * 0.6f)
-                val labelY = (cy - radius - 28 * density).coerceAtLeast(30 * density)
+                var labelX = cx + (if (onRight) -1 else 1) * (radius * 0.6f)
+                var labelY = (cy - radius - 28 * density).coerceAtLeast(30 * density)
+                val time = DateFormat.getTimeFormat(context).format(System.currentTimeMillis())
                 textPaint.textSize = 30 * density
                 textPaint.alpha = 255
-                canvas.drawText(DateFormat.getTimeFormat(context).format(System.currentTimeMillis()),
-                    labelX, labelY, textPaint)
+                if (clockPill) {
+                    val pad = 12 * density
+                    val pillWidth = textPaint.measureText(time) + 2 * pad
+                    val halfWidth = pillWidth / 2
+                    labelX = labelX.coerceIn(halfWidth + pad,
+                        (width - halfWidth - pad).coerceAtLeast(halfWidth + pad))
+                    labelY = labelY.coerceIn(42 * density,
+                        (height - 34 * density).coerceAtLeast(42 * density))
+                    val bounds = RectF(labelX - halfWidth, labelY - 32 * density,
+                        labelX + halfWidth, labelY + 29 * density)
+                    drawClockPill(canvas, bounds)
+                }
+                val lightPill = clockPill && (style == STYLE_COLOR || style == STYLE_DUAL_COLOR) &&
+                    (Color.luminance(firstColor) + Color.luminance(
+                        if (style == STYLE_DUAL_COLOR) secondColor else firstColor)) / 2f > .5f
+                textPaint.color = if (lightPill) Color.BLACK else Color.WHITE
+                canvas.drawText(time, labelX, labelY, textPaint)
                 val level = context.getSystemService(BatteryManager::class.java)
                     ?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: 0
                 textPaint.textSize = 13 * density
                 textPaint.alpha = 190
                 canvas.drawText("$level%", labelX, labelY + 20 * density, textPaint)
             }
+        }
+
+        private fun drawClockPill(canvas: Canvas, bounds: RectF) {
+            val pill = Path().apply { addRoundRect(bounds, bounds.height() / 2,
+                bounds.height() / 2, Path.Direction.CW) }
+            val neon = style == STYLE_NEON || style == STYLE_DUAL_NEON
+            val colored = style == STYLE_COLOR || style == STYLE_DUAL_COLOR
+            val end = if (style == STYLE_DUAL_NEON || style == STYLE_DUAL_COLOR)
+                secondColor else firstColor
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            if (neon) drawNeonHalo(canvas, "clock_pill", pill)
+            if (neon || colored) {
+                val opacity = (100 - neonTransparency) * 255 / 100
+                val startFill = if (neon) (firstColor and 0x00ffffff) or
+                    (minOf(Color.alpha(firstColor), opacity) shl 24) else firstColor
+                val endFill = if (neon) (end and 0x00ffffff) or
+                    (minOf(Color.alpha(end), opacity) shl 24) else end
+                paint.shader = LinearGradient(bounds.left, 0f, bounds.right, 0f,
+                    startFill, endFill, Shader.TileMode.CLAMP)
+            } else {
+                paint.color = if (style == STYLE_GLASS) 0x59FFFFFF else 0xE6202020.toInt()
+            }
+            canvas.drawPath(pill, paint)
+            drawSurfaceStyle(canvas, pill)
+            paint.shader = null
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = density
+            paint.color = if (style == STYLE_GLASS) 0x80FFFFFF.toInt() else 0x26FFFFFF
+            if (neon && glowIntensity > 0) {
+                paint.shader = LinearGradient(bounds.left, 0f, bounds.right, 0f,
+                    firstColor, end, Shader.TileMode.CLAMP)
+                paint.alpha = glowIntensity * 230 / 100
+            }
+            canvas.drawPath(pill, paint)
         }
 
         // Cache each slice's soft halo on a software canvas. The normal
@@ -719,6 +796,8 @@ constructor(
         const val KEY_GLOW_INTENSITY = "pie_glow_intensity"
         const val KEY_NEON_TRANSPARENCY = "pie_neon_transparency"
         const val KEY_CLOCK = "pie_clock"
+        const val KEY_CLOCK_PILL = "pie_clock_pill"
+        const val KEY_RING_SPACING = "pie_ring_spacing"
         /** 60 to 150, percent. */
         const val KEY_SIZE = "pie_size"
         const val KEY_HOLD = "pie_hold_duration"
@@ -726,6 +805,7 @@ constructor(
         const val KEY_TOLERANCE = "pie_movement_tolerance"
         private val KEYS = arrayOf(KEY_ENABLED, KEY_EDGES, KEY_ZONE, KEY_ITEMS, KEY_STYLE, KEY_CLOCK,
             KEY_SIZE, KEY_HOLD, KEY_EDGE_WIDTH, KEY_TOLERANCE, KEY_APPS, KEY_APP_ICON_PACK, KEY_APPS_ENABLED,
+            KEY_CLOCK_PILL, KEY_RING_SPACING,
             KEY_APPS_MODE, KEY_APPS_LIMIT, KEY_RECENT_ORDER,
             KEY_SURFACE_STYLE, KEY_FIRST_COLOR, KEY_SECOND_COLOR, KEY_GLOW_INTENSITY, KEY_NEON_TRANSPARENCY)
 
@@ -747,6 +827,10 @@ constructor(
         private const val RECENTS = "recents"
         private const val NOTIFICATIONS = "notifications"
         private const val FLASHLIGHT = "flashlight"
+        private const val WIFI = "wifi"
+        private const val BLUETOOTH = "bluetooth"
+        private const val ROTATION = "rotation"
+        private const val DND = "dnd"
         private const val SCREENSHOT = "screenshot"
         private const val POWER = "power"
         private const val ASSISTANT = "assistant"
@@ -755,6 +839,8 @@ constructor(
         private val ICONS = mapOf(
             BACK to R.drawable.ic_sysbar_back, HOME to R.drawable.ic_sysbar_home,
             RECENTS to R.drawable.ic_sysbar_recent, NOTIFICATIONS to R.drawable.ic_notification_bell,
+            WIFI to R.drawable.vd_wifi, BLUETOOTH to R.drawable.qs_bluetooth_icon_on,
+            ROTATION to R.drawable.qs_auto_rotate_icon_on, DND to R.drawable.qs_dnd_icon_on,
             FLASHLIGHT to R.drawable.qs_flashlight_icon_on, SCREENSHOT to R.drawable.ic_screen_capture_camera_outline,
             POWER to R.drawable.ic_qs_footer_power, ASSISTANT to R.drawable.ic_assistant,
             CAMERA to R.drawable.ic_camera,
