@@ -6604,8 +6604,9 @@ public class NotificationStackScrollLayout
     /** Start after the filtered list is rendered and the stack has completed layout. */
     public void animateRisingStacksSelection() {
         cancelRisingStacksSelectionAnimation();
-        if (!mRisingStacksActive || !isAttachedToWindow() || !mAnimationsEnabled
-                || !ValueAnimator.areAnimatorsEnabled()) return;
+        if (!mRisingStacksActive || !isAttachedToWindow()) return;
+        // Ensure the stack computes its latest target positions before the reveal pre-draw.
+        requestChildrenUpdate();
         mRisingStacksSelectionPreDraw = () -> {
             if (mRisingStacksSelectionPreDraw == null) return true;
             if (getViewTreeObserver().isAlive()) {
@@ -6613,6 +6614,29 @@ public class NotificationStackScrollLayout
             }
             mRisingStacksSelectionPreDraw = null;
             if (!mRisingStacksActive || !isMotoCompactDesignActive()) return true;
+            // Scene container normally computes this in onDraw, after pre-draw listeners.
+            // Compute it here so the reveal uses the current selection's destinations.
+            if (SceneContainerFlag.isEnabled() && mChildrenUpdateRequested) {
+                updateChildren();
+                mChildrenUpdateRequested = false;
+            }
+            for (int i = 0; i < getChildCount(); i++) {
+                View child = getChildAt(i);
+                if (!(child instanceof ExpandableNotificationRow row)
+                        || !isRisingStacksPreviewRow(row) || row.getVisibility() != VISIBLE) {
+                    continue;
+                }
+                ExpandableViewState target = row.getViewState();
+                if (target == null || target.gone) continue;
+                // Stop only the stack's Y animation and apply its computed destination before
+                // the first visible frame. Leave alpha, expansion, and gesture state alone.
+                target.abortAnimation(row,
+                        com.android.systemui.statusbar.notification.PhysicsPropertyAnimator
+                                .TAG_ANIMATOR_TRANSLATION_Y);
+                row.setTranslationY(target.getYTranslation());
+            }
+            if (!mAnimationsEnabled || !ValueAnimator.areAnimatorsEnabled()) return true;
+            mRisingStacksSelectionProgress = 0f;
             mRisingStacksSelectionAnimator = ValueAnimator.ofFloat(0f, 1f);
             mRisingStacksSelectionAnimator.setDuration(180);
             mRisingStacksSelectionAnimator.setInterpolator(Interpolators.FAST_OUT_SLOW_IN);
@@ -7851,9 +7875,7 @@ public class NotificationStackScrollLayout
         int stacksAnimationSave = -1;
         if (stacksClipSave >= 0 && mRisingStacksSelectionProgress < 1f) {
             stacksAnimationSave = canvas.saveLayerAlpha(0, 0, getWidth(), getHeight(),
-                    Math.round(255f * (0.7f + 0.3f * mRisingStacksSelectionProgress)));
-            canvas.translate(0f, -6f * getResources().getDisplayMetrics().density
-                    * (1f - mRisingStacksSelectionProgress));
+                    Math.round(255f * mRisingStacksSelectionProgress));
         }
         try {
             return drawChildWithStackClipping(canvas, child, drawingTime);
