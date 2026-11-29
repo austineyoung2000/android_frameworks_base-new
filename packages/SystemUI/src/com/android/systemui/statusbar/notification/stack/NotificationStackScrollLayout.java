@@ -495,6 +495,9 @@ public class NotificationStackScrollLayout
     private boolean mBackwardScrollable;
     private NotificationShelf mShelf;
     private boolean mRisingStacksActive;
+    private ValueAnimator mRisingStacksSelectionAnimator;
+    private android.view.ViewTreeObserver.OnPreDrawListener mRisingStacksSelectionPreDraw;
+    private float mRisingStacksSelectionProgress = 1f;
     // True for a gesture which began on a scrollable Stacks notification.
     private boolean mRisingStacksLegacyScrollGesture;
     private int mRisingStacksHeaderHeightPx;
@@ -6583,6 +6586,7 @@ public class NotificationStackScrollLayout
                 && java.util.Objects.equals(mRisingStacksPackage, packageName)
                 && mRisingStacksUserId == userId) return;
         final boolean modeChanged = mRisingStacksActive != active;
+        cancelRisingStacksSelectionAnimation();
         mRisingStacksActive = active;
         mRisingStacksPackage = active ? packageName : null;
         mRisingStacksUserId = active ? userId : UserHandle.USER_NULL;
@@ -6595,6 +6599,45 @@ public class NotificationStackScrollLayout
         }
         updateMotoCompactPreview();
         if (mShelf != null) mShelf.onRisingStacksModeChanged();
+    }
+
+    /** Start after the filtered list is rendered and the stack has completed layout. */
+    public void animateRisingStacksSelection() {
+        cancelRisingStacksSelectionAnimation();
+        if (!mRisingStacksActive || !isAttachedToWindow() || !mAnimationsEnabled
+                || !ValueAnimator.areAnimatorsEnabled()) return;
+        mRisingStacksSelectionPreDraw = () -> {
+            if (mRisingStacksSelectionPreDraw == null) return true;
+            if (getViewTreeObserver().isAlive()) {
+                getViewTreeObserver().removeOnPreDrawListener(mRisingStacksSelectionPreDraw);
+            }
+            mRisingStacksSelectionPreDraw = null;
+            if (!mRisingStacksActive || !isMotoCompactDesignActive()) return true;
+            mRisingStacksSelectionAnimator = ValueAnimator.ofFloat(0f, 1f);
+            mRisingStacksSelectionAnimator.setDuration(180);
+            mRisingStacksSelectionAnimator.setInterpolator(Interpolators.FAST_OUT_SLOW_IN);
+            mRisingStacksSelectionAnimator.addUpdateListener(animation -> {
+                mRisingStacksSelectionProgress = (float) animation.getAnimatedValue();
+                invalidate();
+            });
+            mRisingStacksSelectionAnimator.start();
+            return true;
+        };
+        getViewTreeObserver().addOnPreDrawListener(mRisingStacksSelectionPreDraw);
+        invalidate();
+    }
+
+    private void cancelRisingStacksSelectionAnimation() {
+        if (mRisingStacksSelectionPreDraw != null && getViewTreeObserver().isAlive()) {
+            getViewTreeObserver().removeOnPreDrawListener(mRisingStacksSelectionPreDraw);
+        }
+        mRisingStacksSelectionPreDraw = null;
+        if (mRisingStacksSelectionAnimator != null) {
+            mRisingStacksSelectionAnimator.cancel();
+            mRisingStacksSelectionAnimator = null;
+        }
+        mRisingStacksSelectionProgress = 1f;
+        invalidate();
     }
 
     public boolean isMotoCompactDesignActive() {
@@ -6756,6 +6799,7 @@ public class NotificationStackScrollLayout
 
     @Override
     protected void onDetachedFromWindow() {
+        cancelRisingStacksSelectionAnimation();
         mMotoAwakeScreenY.clear();
         finishMotoCompactSelection();
         super.onDetachedFromWindow();
@@ -7804,9 +7848,17 @@ public class NotificationStackScrollLayout
             stacksClipSave = canvas.save();
             canvas.clipRect(0, top, getWidth(), Math.max(top, bottom));
         }
+        int stacksAnimationSave = -1;
+        if (stacksClipSave >= 0 && mRisingStacksSelectionProgress < 1f) {
+            stacksAnimationSave = canvas.saveLayerAlpha(0, 0, getWidth(), getHeight(),
+                    Math.round(255f * (0.7f + 0.3f * mRisingStacksSelectionProgress)));
+            canvas.translate(0f, -6f * getResources().getDisplayMetrics().density
+                    * (1f - mRisingStacksSelectionProgress));
+        }
         try {
             return drawChildWithStackClipping(canvas, child, drawingTime);
         } finally {
+            if (stacksAnimationSave >= 0) canvas.restoreToCount(stacksAnimationSave);
             if (stacksClipSave >= 0) canvas.restoreToCount(stacksClipSave);
             if (saveCount >= 0) canvas.restoreToCount(saveCount);
         }
