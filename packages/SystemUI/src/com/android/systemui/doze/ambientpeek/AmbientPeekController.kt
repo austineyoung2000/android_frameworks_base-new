@@ -62,6 +62,8 @@ class AmbientPeekController @Inject constructor(
     private var maxApps = 6
     private var initialized = false
     private var fullyDozing = status.dozeAmount >= 1f
+    private var suppressAodIcons = false
+    private var suppressAodIconsListener: ((Boolean) -> Unit)? = null
     // Do not expose notification content until both bouncer state flows have reported.
     private var bouncerShowing = true
     private var selected: AppKey? = null
@@ -79,6 +81,7 @@ class AmbientPeekController @Inject constructor(
         override fun onDozingChanged(isDozing: Boolean) { resetAndRender() }
         override fun onStateChanged(newState: Int) { resetAndRender() }
         override fun onDozeAmountChanged(linear: Float, eased: Float) {
+            updateAodIconSuppression()
             val nowFullyDozing = linear >= 1f
             if (fullyDozing != nowFullyDozing) {
                 fullyDozing = nowFullyDozing
@@ -122,6 +125,24 @@ class AmbientPeekController @Inject constructor(
             tuner.addTunable({ _, _ -> render() }, "system:ambient_peek_icon_size")
         }
         render()
+    }
+
+    /**
+     * Suppress the stock AOD icon container as soon as doze begins. Peek's own icons
+     * still wait until the doze transition is complete.
+     */
+    fun setAodIconSuppressionListener(listener: ((Boolean) -> Unit)?) {
+        suppressAodIconsListener = listener
+        updateAodIconSuppression(force = true)
+    }
+
+    private fun updateAodIconSuppression(force: Boolean = false) {
+        val suppress = enabled && status.state == StatusBarState.KEYGUARD &&
+            (status.isDozing || status.dozeAmount > 0f)
+        if (force || suppress != suppressAodIcons) {
+            suppressAodIcons = suppress
+            suppressAodIconsListener?.invoke(suppress)
+        }
     }
 
     fun detach(target: AmbientPeekTapView) {
@@ -197,6 +218,7 @@ class AmbientPeekController @Inject constructor(
     }
 
     private fun render() {
+        updateAodIconSuppression()
         val target = view.get() ?: return
         val sensorLocation = authController.fingerprintSensorLocation
         val sensorRadius = authController.udfpsRadius

@@ -80,6 +80,7 @@ constructor(
     private lateinit var ambientPeekView: AmbientPeekTapView
     private val ambientPeekId = View.generateViewId()
     private var ambientPeekReady = false
+    private var suppressAodIcons = false
     private var centerIconsObserver: ContentObserver? = null
 
     override fun addViews(constraintLayout: ConstraintLayout) {
@@ -119,8 +120,11 @@ constructor(
             )
         ambientPeekView.setReadyListener { ready ->
             ambientPeekReady = ready
-            nic.visibility = if (ready) View.INVISIBLE
-                else if (rootViewModel.isNotifIconContainerVisible.value.value) VISIBLE else GONE
+            updateAodIconVisibility()
+        }
+        ambientPeekController.setAodIconSuppressionListener { suppress ->
+            suppressAodIcons = suppress
+            updateAodIconVisibility()
         }
         ambientPeekController.attach(ambientPeekView)
         ambientPeekDisposable?.dispose()
@@ -151,7 +155,7 @@ constructor(
             connect(nicId, TOP, AodPromotedNotificationSection.viewId, BOTTOM, bottomMargin)
 
             setGoneMargin(nicId, BOTTOM, bottomMargin)
-            setVisibility(nicId, if (ambientPeekReady) View.INVISIBLE else if (isVisible.value) VISIBLE else GONE)
+            setVisibility(nicId, if (suppressAodIcons || ambientPeekReady) View.INVISIBLE else if (isVisible.value) VISIBLE else GONE)
 
             connect(ambientPeekId, TOP, PARENT_ID, TOP)
             connect(ambientPeekId, BOTTOM, PARENT_ID, BOTTOM)
@@ -180,12 +184,19 @@ constructor(
         unregisterCenterIconsObserver()
         ambientPeekDisposable?.dispose()
         ambientPeekDisposable = null
+        ambientPeekController.setAodIconSuppressionListener(null)
         ambientPeekController.detach(ambientPeekView)
         ambientPeekView.setReadyListener(null)
+        suppressAodIcons = false
         ambientPeekReady = false
         constraintLayout.removeView(ambientPeekView)
         constraintLayout.removeView(nicId)
         nicBindingDisposable?.dispose()
+    }
+
+    private fun updateAodIconVisibility() {
+        nic.visibility = if (suppressAodIcons || ambientPeekReady) View.INVISIBLE
+            else if (rootViewModel.isNotifIconContainerVisible.value.value) VISIBLE else GONE
     }
 
     private fun isCenterAlignmentEnabled(): Boolean {
