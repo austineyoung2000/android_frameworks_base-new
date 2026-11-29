@@ -61,6 +61,7 @@ class AmbientPeekController @Inject constructor(
     private var durationMs = 8000L
     private var maxApps = 6
     private var initialized = false
+    private var fullyDozing = status.dozeAmount >= 1f
     // Do not expose notification content until both bouncer state flows have reported.
     private var bouncerShowing = true
     private var selected: AppKey? = null
@@ -77,6 +78,13 @@ class AmbientPeekController @Inject constructor(
     private val statusCallback = object : StatusBarStateController.StateListener {
         override fun onDozingChanged(isDozing: Boolean) { resetAndRender() }
         override fun onStateChanged(newState: Int) { resetAndRender() }
+        override fun onDozeAmountChanged(linear: Float, eased: Float) {
+            val nowFullyDozing = linear >= 1f
+            if (fullyDozing != nowFullyDozing) {
+                fullyDozing = nowFullyDozing
+                resetAndRender()
+            }
+        }
     }
     private val collectionCallback = object : NotifCollectionListener {
         override fun onEntryAdded(entry: NotificationEntry) { resetAndRender() }
@@ -91,6 +99,7 @@ class AmbientPeekController @Inject constructor(
 
     fun attach(target: AmbientPeekTapView) {
         view = WeakReference(target)
+        fullyDozing = status.dozeAmount >= 1f
         if (!initialized) {
             initialized = true
             pipeline.get().addCollectionListener(collectionCallback)
@@ -124,7 +133,7 @@ class AmbientPeekController @Inject constructor(
     }
 
     private fun isActive(): Boolean {
-        if (!enabled || !deviceProvisioned.isDeviceProvisioned || !status.isDozing ||
+        if (!enabled || !deviceProvisioned.isDeviceProvisioned || !status.isDozing || !fullyDozing ||
             status.state != StatusBarState.KEYGUARD || bouncerShowing) return false
         val user = ActivityManager.getCurrentUser()
         if (!ambientDisplayConfiguration.enabled(user) ||
