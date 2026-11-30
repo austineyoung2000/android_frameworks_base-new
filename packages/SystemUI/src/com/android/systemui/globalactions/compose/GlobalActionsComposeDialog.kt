@@ -140,7 +140,11 @@ fun isAdvancedRestartPossible(context: Context): Boolean {
             "advanced_reboot", 0
         ) == 1
         
-        advRestart && keyguardManager?.isKeyguardLocked != true
+        val allowOnLockscreen = android.provider.Settings.Secure.getIntForUser(
+            context.contentResolver,
+            "advanced_reboot_on_lockscreen", 0, android.os.UserHandle.USER_CURRENT
+        ) == 1
+        advRestart && (keyguardManager?.isKeyguardLocked != true || allowOnLockscreen)
     } catch (e: Exception) {
         false
     }
