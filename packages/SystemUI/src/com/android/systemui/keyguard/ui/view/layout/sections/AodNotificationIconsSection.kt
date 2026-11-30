@@ -150,6 +150,9 @@ constructor(
         val isVisible = rootViewModel.isNotifIconContainerVisible.value
         val isFullWidthShade = shadeModeInteractor.isFullWidthShade.value
         val isCentered = isCenterAlignmentEnabled()
+        // Blueprint constraints can be requested before this section adds its views,
+        // including during a configuration change such as device rotation.
+        val peekVisibility = if (::ambientPeekView.isInitialized) ambientPeekView.visibility else GONE
 
         constraintSet.apply {
             connect(nicId, TOP, AodPromotedNotificationSection.viewId, BOTTOM, bottomMargin)
@@ -163,7 +166,7 @@ constructor(
             connect(ambientPeekId, END, PARENT_ID, END)
             constrainWidth(ambientPeekId, ConstraintSet.MATCH_CONSTRAINT)
             constrainHeight(ambientPeekId, ConstraintSet.MATCH_CONSTRAINT)
-            setVisibility(ambientPeekId, ambientPeekView.visibility)
+            setVisibility(ambientPeekId, peekVisibility)
 
             if (NotificationMinimalism.isEnabled && isCentered) {
                 connect(nicId, START, PARENT_ID, START, horizontalMargin)
